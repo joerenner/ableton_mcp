@@ -1,0 +1,4 @@
+fastmcp>=2.0
+
+[dev]
+pytest
