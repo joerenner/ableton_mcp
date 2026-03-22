@@ -171,6 +171,12 @@ class CommandHandlers(object):
             raise ValueError("property and value required")
         if prop not in allowed:
             raise ValueError("Property '%s' not allowed. Allowed: %s" % (prop, ", ".join(sorted(allowed))))
+        numeric_props = {
+            "loop_start", "loop_end", "start_marker", "end_marker",
+            "pitch_coarse", "pitch_fine", "gain",
+        }
+        if prop in numeric_props:
+            value = float(value)
         setattr(clip, prop, value)
         return {"property": prop, "value": getattr(clip, prop)}
 
@@ -206,13 +212,25 @@ class CommandHandlers(object):
             try:
                 new_wm = type(wm)(2.0, 19.0)
                 info["construct_2arg"] = "OK: " + str(new_wm)
+                info["new_wm_beat"] = new_wm.beat_time
+                info["new_wm_sample"] = new_wm.sample_time
             except Exception as e:
                 info["construct_2arg"] = "FAIL: " + str(e)
             try:
                 new_wm = type(wm)(beat_time=2.0, sample_time=19.0)
                 info["construct_kwargs"] = "OK: " + str(new_wm)
+                info["kwargs_beat"] = new_wm.beat_time
+                info["kwargs_sample"] = new_wm.sample_time
             except Exception as e:
                 info["construct_kwargs"] = "FAIL: " + str(e)
+            # Try swapped args
+            try:
+                new_wm = type(wm)(19.0, 2.0)
+                info["construct_swapped"] = "OK"
+                info["swapped_beat"] = new_wm.beat_time
+                info["swapped_sample"] = new_wm.sample_time
+            except Exception as e:
+                info["construct_swapped"] = "FAIL: " + str(e)
 
         # Check Live module
         try:
@@ -318,8 +336,9 @@ class CommandHandlers(object):
             sample_time = float(sample_time)
 
         # Construct WarpMarker from existing marker's type (Ableton 12+)
+        # Constructor is WarpMarker(sample_time, beat_time) — NOT (beat, sample)!
         marker_class = type(clip.warp_markers[0])
-        wm = marker_class(beat_time, sample_time or 0.0)
+        wm = marker_class(sample_time or 0.0, beat_time)
         clip.add_warp_marker(wm)
         return {"status": "added", "beat_time": beat_time, "sample_time": sample_time}
 

@@ -96,6 +96,12 @@ def set_clip_property(
         value: New value
         arrangement: If True, target arrangement clip
     """
+    numeric_props = {
+        "loop_start", "loop_end", "start_marker", "end_marker",
+        "pitch_coarse", "pitch_fine", "gain",
+    }
+    if property in numeric_props:
+        value = float(value)
     return _cmd("set_clip_property", {
         "track_index": track_index, "clip_index": clip_index,
         "property": property, "value": value, "arrangement": arrangement,
