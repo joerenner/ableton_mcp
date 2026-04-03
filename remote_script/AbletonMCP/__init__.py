@@ -22,7 +22,7 @@ from .handlers import CommandHandlers
 
 HOST = "127.0.0.1"
 PORT = 9877
-MAX_COMMANDS_PER_TICK = 5
+MAX_COMMANDS_PER_TICK = 5  # Higher values risk blocking Ableton's UI thread
 
 
 def create_instance(c_instance):

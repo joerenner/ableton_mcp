@@ -18,7 +18,9 @@ from datetime import datetime, timezone
 
 from tqdm import tqdm
 
-ABLETON_PROJECTS_ROOT = Path.home() / "Music" / "Ableton" / "Projects"
+ABLETON_PROJECTS_ROOT = Path(
+    os.environ.get("ABLETON_PROJECTS_ROOT", Path.home() / "Music" / "Ableton" / "Projects")
+)
 DB_PATH = Path("data/warp_dataset.db")
 
 # ── Schema ────────────────────────────────────────────────────────────────────
@@ -322,9 +324,9 @@ def extract_project(als_path: Path, db: sqlite3.Connection, project_id: int) -> 
     return clip_count, tempo
 
 
-def run_extraction(category: str | None = None) -> None:
+def run_extraction(category: str | None = None, root: Path | None = None) -> None:
     """Discover and extract all Ableton projects."""
-    projects = discover_projects(category_filter=category)
+    projects = discover_projects(root=root or ABLETON_PROJECTS_ROOT, category_filter=category)
     if not projects:
         print("No projects found.")
         return
@@ -568,6 +570,8 @@ def main():
     sub = parser.add_subparsers(dest="command")
 
     extract_p = sub.add_parser("extract", help="Extract warp data from .als files")
+    extract_p.add_argument("--root", type=Path, default=None,
+                           help="Ableton projects root (default: $ABLETON_PROJECTS_ROOT or ~/Music/Ableton/Projects)")
     extract_p.add_argument("--category", choices=["beats", "loops", "other"], help="Filter by category")
 
     sub.add_parser("stats", help="Show dataset statistics")
@@ -576,7 +580,7 @@ def main():
     args = parser.parse_args()
 
     if args.command == "extract":
-        run_extraction(category=args.category)
+        run_extraction(category=args.category, root=args.root)
     elif args.command == "stats":
         run_stats()
     elif args.command == "analyze":

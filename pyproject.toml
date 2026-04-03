@@ -5,16 +5,42 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ableton-mcp"
 version = "0.1.0"
-description = "MCP server for controlling Ableton Live"
+description = "MCP server for controlling Ableton Live from Claude Code"
+readme = "README.md"
+license = {text = "MIT"}
 requires-python = ">=3.10"
+authors = [
+    {name = "Joe Renner"},
+]
+keywords = ["ableton", "mcp", "model-context-protocol", "music-production", "daw"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Sound/Audio",
+]
 dependencies = [
     "fastmcp>=2.0",
 ]
 
 [project.optional-dependencies]
+ml = [
+    "librosa",
+    "numpy",
+    "torch",
+    "tqdm",
+]
 dev = [
     "pytest",
 ]
+
+[project.urls]
+Homepage = "https://github.com/joerenner/ableton-mcp"
+Repository = "https://github.com/joerenner/ableton-mcp"
 
 [tool.setuptools.packages.find]
 where = ["src"]

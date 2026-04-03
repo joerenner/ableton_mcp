@@ -17,7 +17,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
-from src.ableton_mcp.data import (
+from ableton_mcp.data import (
     PREPARED_DIR, TARGET_SR, HOP_LENGTH, N_MELS,
     WarpChunkDataset, _make_mel, _load_audio_region, _sec_to_frame,
     SOFT_LABEL_CENTER,

@@ -145,7 +145,7 @@ While the TCN was superseded by the rule-based approach for the auto-warp skill 
 ```bash
 # MCP server: registered globally via claude mcp add
 claude mcp add --scope user ableton \
-  /Users/joerenner/anaconda3/envs/arb/bin/python -m ableton_mcp
+  python -m ableton_mcp
 
 # Remote Script: copy to Ableton's User Remote Scripts
 cp -r remote_script/AbletonMCP/ \

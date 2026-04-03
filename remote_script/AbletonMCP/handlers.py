@@ -272,37 +272,6 @@ class CommandHandlers(object):
                 })
         return {"warp_markers": markers}
 
-    def _make_warp_marker(self, clip, beat_time, sample_time):
-        """Create a WarpMarker compatible with the current Ableton version.
-
-        Ableton 12+ uses TWarpMarker objects; older versions use raw floats.
-        """
-        # Try constructing a WarpMarker object from an existing one
-        if hasattr(clip, "warp_markers") and len(clip.warp_markers) > 0:
-            existing = clip.warp_markers[0]
-            marker_class = type(existing)
-            try:
-                return marker_class(beat_time, sample_time)
-            except Exception:
-                pass
-
-        # Try importing from Live API
-        try:
-            from Live import WarpMarker
-            return WarpMarker(beat_time, sample_time)
-        except (ImportError, AttributeError):
-            pass
-
-        try:
-            import Live.Clip
-            if hasattr(Live.Clip, "WarpMarker"):
-                return Live.Clip.WarpMarker(beat_time, sample_time)
-        except (ImportError, AttributeError):
-            pass
-
-        # Fallback: raw floats (Ableton 10 and older)
-        return None
-
     def cmd_add_warp_marker(self, params):
         use_arrangement = params.get("arrangement", False)
         if use_arrangement:
@@ -338,7 +307,9 @@ class CommandHandlers(object):
         # Construct WarpMarker from existing marker's type (Ableton 12+)
         # Constructor is WarpMarker(sample_time, beat_time) — NOT (beat, sample)!
         marker_class = type(clip.warp_markers[0])
-        wm = marker_class(sample_time or 0.0, beat_time)
+        if sample_time is None:
+            sample_time = 0.0
+        wm = marker_class(sample_time, beat_time)
         clip.add_warp_marker(wm)
         return {"status": "added", "beat_time": beat_time, "sample_time": sample_time}
 
@@ -394,7 +365,6 @@ class CommandHandlers(object):
                                 getattr(clip, method_name)(wm)
                                 return {"status": "removed", "beat_time": beat_time}
         raise ValueError("No remove/delete warp_marker method available")
-        return {"status": "removed", "beat_time": beat_time}
 
     def cmd_set_warp_mode(self, params):
         use_arrangement = params.get("arrangement", False)

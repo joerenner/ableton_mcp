@@ -19,8 +19,8 @@ Recursive subdivision quantization: detect onsets on-the-fly, find the best subd
 ## Quick Run
 
 ```bash
-cd /Users/joerenner/Programming/ableton_mcp && \
-PYTHONPATH=src /Users/joerenner/anaconda3/envs/arb/bin/python -u << 'PYEOF'
+cd "$(git rev-parse --show-toplevel)" && \
+PYTHONPATH=src python -u << 'PYEOF'
 import librosa
 import numpy as np
 from ableton_mcp.connection import get_connection

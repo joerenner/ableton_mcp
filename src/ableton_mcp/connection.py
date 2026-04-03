@@ -51,7 +51,12 @@ class AbletonConnection:
                 self._sock.sendall(payload.encode("utf-8"))
                 response = self._read_response()
             except (socket.error, ConnectionError, OSError):
-                # Connection lost — reset and retry once
+                # Connection lost — close old socket, reset and retry once
+                if self._sock:
+                    try:
+                        self._sock.close()
+                    except Exception:
+                        pass
                 self._sock = None
                 self._buf = ""
                 self._ensure_connected()

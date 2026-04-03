@@ -2,8 +2,7 @@
   "mcpServers": {
     "ableton": {
       "command": "python",
-      "args": ["-m", "ableton_mcp"],
-      "cwd": "/Users/joerenner/Programming/ableton_mcp"
+      "args": ["-m", "ableton_mcp"]
     }
   }
 }
