@@ -39,8 +39,8 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/joerenner/ableton-mcp"
-Repository = "https://github.com/joerenner/ableton-mcp"
+Homepage = "https://github.com/joerenner/ableton_mcp"
+Repository = "https://github.com/joerenner/ableton_mcp"
 
 [tool.setuptools.packages.find]
 where = ["src"]

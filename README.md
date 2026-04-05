@@ -30,7 +30,7 @@ Two processes are necessary because Ableton's scripting environment is sandboxed
 ### 1. Install the Python package
 
 ```bash
-git clone https://github.com/joerenner/ableton-mcp.git
+git clone https://github.com/joerenner/ableton_mcp.git
 cd ableton-mcp
 pip install -e .
 ```
