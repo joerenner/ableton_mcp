@@ -24,3 +24,7 @@ data/
 .idea/
 .vscode/
 *.swp
+
+# Personal notes (local only)
+PUBLISHING.md
+LAUNCH_PLAYBOOK.md

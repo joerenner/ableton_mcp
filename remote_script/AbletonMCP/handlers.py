@@ -581,3 +581,81 @@ class CommandHandlers(object):
         pitch_span = int(params.get("pitch_span", 128))
         clip.remove_notes(from_time, from_pitch, time_span, pitch_span)
         return {"status": "removed"}
+
+    # ── Phase 6: Arrangement clip repositioning ──
+
+    def cmd_introspect_move_api(self, params):
+        """Probe which Live API methods exist for moving/duplicating/deleting
+        arrangement clips, so the move logic can target the right calls."""
+        track_idx = int(params.get("track_index", 0))
+        track = self.song.tracks[track_idx]
+        info = {}
+        info["track_methods"] = [a for a in dir(track)
+                                 if any(k in a.lower() for k in ("clip", "delete", "duplicate"))]
+        info["song_methods"] = [a for a in dir(self.song)
+                                if any(k in a.lower() for k in ("clip", "delete", "duplicate"))]
+        if hasattr(track, "arrangement_clips") and len(track.arrangement_clips) > 0:
+            clip = track.arrangement_clips[0]
+            info["clip_type"] = str(type(clip))
+            info["clip_methods"] = [a for a in dir(clip)
+                                    if any(k in a.lower() for k in ("move", "delete", "start_time"))]
+            # Is start_time writable?
+            try:
+                clip.start_time = clip.start_time
+                info["start_time_writable"] = True
+            except Exception as e:
+                info["start_time_writable"] = "FAIL: " + str(e)
+        for m in ("duplicate_clip_to_arrangement", "delete_clip", "create_audio_clip"):
+            info["track_has_" + m] = hasattr(track, m)
+            info["song_has_" + m] = hasattr(self.song, m)
+        return info
+
+    def cmd_move_arrangement_clip(self, params):
+        """Reposition an arrangement clip to dest_time by duplicating it there
+        and deleting the original. Returns the new clip index."""
+        track_idx = int(params["track_index"])
+        clip_idx = int(params["clip_index"])
+        dest = float(params["dest_time"])
+        track = self.song.tracks[track_idx]
+        clips = track.arrangement_clips
+        clip = clips[clip_idx]
+        src_start = clip.start_time
+
+        if abs(dest - src_start) < 1e-6:
+            return {"status": "noop", "start_time": src_start, "clip_index": clip_idx}
+
+        if not hasattr(track, "duplicate_clip_to_arrangement"):
+            raise ValueError("Track has no duplicate_clip_to_arrangement (Live 11+ required)")
+
+        track.duplicate_clip_to_arrangement(clip, dest)
+
+        # Delete the original. Try known deletion paths.
+        deleted = False
+        for target, meth in ((track, "delete_clip"), (self.song, "delete_clip")):
+            if hasattr(target, meth):
+                try:
+                    getattr(target, meth)(clip)
+                    deleted = True
+                    break
+                except Exception:
+                    continue
+        if not deleted and hasattr(clip, "delete"):
+            try:
+                clip.delete()
+                deleted = True
+            except Exception:
+                pass
+
+        # Find the new clip index at dest
+        new_idx = None
+        for j, c in enumerate(track.arrangement_clips):
+            if abs(c.start_time - dest) < 1e-4:
+                new_idx = j
+                break
+        return {
+            "status": "moved",
+            "from": src_start,
+            "to": dest,
+            "original_deleted": deleted,
+            "clip_index": new_idx,
+        }
