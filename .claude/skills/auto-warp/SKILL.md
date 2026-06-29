@@ -1,271 +1,170 @@
 ---
 name: auto-warp
-description: Quantize audio clips to the beat grid via recursive subdivision. Detects onsets on-the-fly, snaps strong transients to grid positions, and adapts threshold to instrument density. Use when the user asks to auto-warp, quantize, warp clips, or snap to grid in Ableton.
+description: Warp Ableton audio clips so transients land on the grid, using a calibrated decode-offset fix plus dense-tick vision picking. Use when auto-warping/quantizing chopped samples (esp. MP3s) where markers must sit exactly on the obvious transients.
 ---
 
-# Auto-Warp Ableton Clips
+# Auto-Warp via Calibrated Vision Tick-Picking
 
-Recursive subdivision quantization: detect onsets on-the-fly, find the best subdivision point in each section (strong onset, near grid, near middle), snap it, and recurse. Automatically adapts onset strength threshold to instrument density.
+Place sparse warp markers exactly on the transients a producer would hand-pick.
+Position is chosen by a **vision agent picking from a dense, uniform tick grid**
+at *known* sample positions — so the placement is exact (no ms estimation, no
+DSP transient detection) — after first **calibrating the MP3 decode offset**,
+which is the bug that makes "obvious on the image but wrong in Ableton".
+
+This supersedes the old recursive-subdivision quantizer. That approach detected
+onsets with librosa and snapped to grid; it failed because (a) DSP picks the
+wrong feature on many real hits, and (b) **librosa and Ableton decode MP3s with a
+constant ~tens-of-ms offset**, so even correct detections landed wrong.
+
+## The core insight (read this first)
+
+`ffprobe` on the project's MP3 showed `start_time≈0.025s` — an encoder delay.
+librosa and Ableton handle that delay differently, producing a **constant offset
+Δ** between librosa-time (what an analysis image is drawn in) and Ableton-time
+(where `sample_time` actually lands). For the test file Δ ≈ **−42.7ms**,
+consistent to ±0.5ms across transients.
+
+Two consequences:
+- **Placement math was always correct.** A tick at display-offset `off` is
+  Ableton sample `marker_sample + off` no matter what Δ is.
+- **Rendering was the bug.** Panels were drawn by indexing the librosa array at
+  the *Ableton* `sample_time`, showing audio shifted by Δ. You pick the obvious
+  transient on a shifted image → it lands Δ off. Fix: index librosa at
+  `(s − Δ)` so the image shows the audio Ableton has there.
+
+WAV clips have Δ = 0 (uncompressed, identical PCM both sides) — skip calibration.
 
 ## Prerequisites
 
-- Ableton Live running with the AbletonMCP Remote Script active (TCP port 9877)
-- Ableton MCP server connected (`/mcp` should show ableton as connected)
-- Project must have audio clips in arrangement view
-- **User must manually set clip start/end positions first** (where the first beat is)
-- Base tempo should be set with warping off first, then warping enabled
-- Clips should start with only anchor markers (no pre-placed warp markers)
+- Ableton Live running with the AbletonMCP Remote Script (TCP :9877).
+- Python: the **`arb` conda env** (`~/anaconda3/envs/arb/bin/python`), run from
+  the repo root with `PYTHONPATH=src`. Base anaconda python has broken
+  numba/librosa. Scripts talk to Ableton over TCP directly.
+- Clips **consolidated**, each clip **start on a quarter-note grid**, **warping
+  enabled**, base tempo set with warp off first.
+- **Selection done**: each clip already has sparse interior markers at the
+  structural beats you want pinned (anchor at beat 0 + ~1–4 backbeats). The fine
+  pass only refines *position*; it does not choose *which* beats. Rough markers
+  are fine as long as each sits within ±75ms (the `WIN`) of its true transient.
+  (Selection can come from your hand-placement or a coarse vision/DSP pass.)
 
-## Quick Run
+## Pipeline
 
-```bash
-cd "$(git rev-parse --show-toplevel)" && \
-PYTHONPATH=src python -u << 'PYEOF'
-import librosa
-import numpy as np
-from ableton_mcp.connection import get_connection
-
-# ── Parameters (knobs) ──
-MIN_GRID = 0.5           # grid resolution: 1.0=quarter, 0.5=eighth, 0.25=sixteenth
-BASE_MIN_STRENGTH = 0.15 # onset strength floor (below this, never considered)
-TARGET_DENSITY = 2.0     # max onsets/beat before auto-raising threshold
-MIN_SECTION = 1.0        # don't subdivide sections smaller than this (beats)
-HOP = 128                # onset detection hop size (128 = 2.9ms resolution)
-SKIP_TRACKS = set()      # track indices to skip (e.g. {3} for ambient/synth)
-
-# ── Specify clips to process ──
-# Set to None to process all clips, or list of (track_index, clip_index) tuples
-TARGET_CLIPS = None  # e.g. [(0, 4), (1, 7)]
-
-conn = get_connection()
-conn.connect()
-
-def quantize_clip(track_idx, clip_idx):
-    """Run recursive subdivision quantization on a single clip."""
-    clip_info = conn.send_command('get_clip_info', {
-        'track_index': track_idx, 'clip_index': clip_idx, 'arrangement': True
-    })
-    wm = conn.send_command('get_warp_markers', {
-        'track_index': track_idx, 'clip_index': clip_idx, 'arrangement': True
-    })['warp_markers']
-
-    clip_length = clip_info['length']
-    audio_path = clip_info['file_path']
-
-    if not clip_info.get('warping', False):
-        try:
-            conn.send_command('set_warping', {
-                'track_index': track_idx, 'clip_index': clip_idx,
-                'arrangement': True, 'enabled': True
-            })
-        except:
-            return 0
-
-    if len(wm) < 2:
-        return 0
-
-    # Beat-to-sample mapping from anchors
-    sample_start = wm[0]['sample_time']
-    dt_b = wm[-1]['beat_time'] - wm[0]['beat_time']
-    dt_s = wm[-1]['sample_time'] - wm[0]['sample_time']
-    if dt_s <= 0 or dt_b <= 0:
-        return 0
-    beats_per_sec = dt_b / dt_s
-    sample_end = sample_start + clip_length / beats_per_sec
-
-    # Check audio is in range
-    duration = librosa.get_duration(path=audio_path)
-    if sample_start >= duration or sample_end > duration + 0.5:
-        print(f"  T{track_idx} clip {clip_idx}: sample range beyond audio, skipping")
-        return 0
-
-    sample_end = min(sample_end, duration)
-
-    # ── Onset detection ──
-    y, sr = librosa.load(audio_path, sr=44100)
-    clip_y = y[int(sample_start * sr):int(sample_end * sr)]
-    if len(clip_y) < 2048:
-        return 0
-
-    oenv = librosa.onset.onset_strength(y=clip_y, sr=sr, hop_length=HOP)
-    otimes = librosa.frames_to_time(np.arange(len(oenv)), sr=sr, hop_length=HOP)
-    frames = librosa.onset.onset_detect(y=clip_y, sr=sr, hop_length=HOP, backtrack=False, delta=0.03)
-
-    all_onsets = []
-    for f in frames:
-        abs_st = sample_start + otimes[f]
-        beat = otimes[f] * beats_per_sec
-        all_onsets.append((abs_st, beat, float(oenv[f])))
-
-    if not all_onsets:
-        return 0
-
-    # ── Auto-tune strength threshold based on density ──
-    density = len(all_onsets) / clip_length
-    strengths = np.array([s for _, _, s in all_onsets])
-    min_strength = BASE_MIN_STRENGTH
-
-    if density > TARGET_DENSITY:
-        target_count = int(TARGET_DENSITY * clip_length)
-        if target_count < len(strengths):
-            min_strength = float(np.percentile(
-                strengths, 100 * (1 - target_count / len(strengths))
-            ))
-            min_strength = max(min_strength, BASE_MIN_STRENGTH)
-
-    # ── Step 1: Snap end to nearest grid ──
-    nearest_end = round(clip_length / MIN_GRID) * MIN_GRID
-    scale = nearest_end / clip_length
-    end_sample = sample_start + nearest_end / beats_per_sec
-
-    conn.send_command('add_warp_marker', {
-        'track_index': track_idx, 'clip_index': clip_idx, 'arrangement': True,
-        'beat_time': nearest_end, 'sample_time': end_sample
-    })
-    conn.send_command('set_clip_property', {
-        'track_index': track_idx, 'clip_index': clip_idx, 'arrangement': True,
-        'property': 'loop_end', 'value': nearest_end
-    })
-
-    # Scale onset beats by end-snap factor
-    all_onsets = [(st, bt * scale, strength) for st, bt, strength in all_onsets]
-
-    # ── Step 2: Recursive subdivision ──
-    markers_added = [0]  # mutable counter
-
-    def find_best(left, right):
-        left_beat, _ = left
-        right_beat, _ = right
-        section_len = right_beat - left_beat
-        mid = (left_beat + right_beat) / 2
-
-        candidates = []
-        for st, beat, strength in all_onsets:
-            if beat <= left_beat + 0.1 or beat >= right_beat - 0.1:
-                continue
-            if strength < min_strength:
-                continue
-            nearest = round(beat / MIN_GRID) * MIN_GRID
-            grid_dist = abs(beat - nearest)
-            if grid_dist > 0.2 or nearest <= left_beat or nearest >= right_beat:
-                continue
-
-            middle_score = 1.0 - abs(beat - mid) / (section_len / 2)
-            grid_score = 1.0 - grid_dist / 0.2
-            strength_score = min(strength / 0.5, 1.0)
-            score = middle_score * 0.3 + grid_score * 0.3 + strength_score * 0.4
-            candidates.append((score, nearest, st, beat, strength))
-
-        if not candidates:
-            return None
-        candidates.sort(reverse=True)
-        return candidates[0]
-
-    def subdivide(left, right, depth=0):
-        if right[0] - left[0] < MIN_SECTION:
-            return
-        result = find_best(left, right)
-        if result is None:
-            return
-
-        score, grid_beat, onset_st, raw_beat, strength = result
-        conn.send_command('add_warp_marker', {
-            'track_index': track_idx, 'clip_index': clip_idx, 'arrangement': True,
-            'beat_time': grid_beat, 'sample_time': onset_st
-        })
-        markers_added[0] += 1
-
-        new = (grid_beat, onset_st)
-        subdivide(left, new, depth + 1)
-        subdivide(new, right, depth + 1)
-
-    subdivide((0.0, sample_start), (nearest_end, end_sample))
-
-    strong = sum(1 for s in strengths if s >= min_strength)
-    print(f"  T{track_idx} clip {clip_idx}: {markers_added[0]} markers "
-          f"(density {density:.1f}/beat, threshold {min_strength:.3f}, {strong} strong)")
-    return markers_added[0]
-
-# ── Process clips ──
-if TARGET_CLIPS is None:
-    all_clips = conn.send_command('get_arrangement_clips', {})['clips']
-    clips_to_process = [(c['track_index'], c['clip_index']) for c in all_clips
-                        if c['track_index'] not in SKIP_TRACKS]
-else:
-    clips_to_process = TARGET_CLIPS
-
-grand_total = 0
-for ti, ci in clips_to_process:
-    grand_total += quantize_clip(ti, ci)
-
-print(f"\nDone: {grand_total} markers placed")
-conn.disconnect()
-PYEOF
+```
+calibrate Δ ─► render dense-tick panels (Δ-corrected) ─► vision picks attack tick
+            ─► place at picked tick ─► re-render to verify (green on attack)
 ```
 
-## Algorithm: Recursive Subdivision Quantization
+All scripts live in `scripts/`. Run everything from the repo root, e.g.:
+`cd "$(git rev-parse --show-toplevel)" && PYTHONPATH=src ~/anaconda3/envs/arb/bin/python scripts/<x>.py`
 
-### Start State Assumptions
-- Clip has warping enabled with only anchor markers (beat 0 + shadow)
-- User has manually positioned the clip start/end in the arrangement
-- Base tempo is set correctly
+### 1. Calibrate Δ  (`scripts/calibrate.py`)  — skip for WAV
 
-### Flow
-1. **Snap end** to nearest grid point (`MIN_GRID`), set `loop_end` to match
-2. **Detect onsets** via librosa on the clip's audio region
-3. **Auto-tune threshold**: if onset density > `TARGET_DENSITY`, raise `MIN_STRENGTH` to the percentile that gives ~`TARGET_DENSITY` onsets/beat
-4. **Recursive subdivision**:
-   - For section [left_SET, right_SET], find the best onset candidate
-   - **Score** = 0.3×middle-ness + 0.3×grid proximity + 0.4×strength
-   - Add warp marker at (nearest_grid_beat, onset_sample_time)
-   - Recurse on both sub-sections
-   - Stop when section < `MIN_SECTION` or no candidate meets thresholds
+Ask the user to **hand-drag 2+ markers onto obvious, isolated transients** (sharp
+drum hits) in one clip — use unambiguous hits so subjectivity doesn't pollute the
+measurement. Then:
 
-### Scoring
-Each onset candidate is scored on three criteria:
-- **Middle-ness** (0.3 weight): how close to the section center (1.0 = dead center)
-- **Grid proximity** (0.3 weight): how close to nearest grid point (1.0 = on grid)
-- **Strength** (0.4 weight): onset strength normalized to 0.5 (1.0 = strength ≥ 0.5)
-
-## Parameters (Knobs)
-
-| Parameter | Default | What it controls |
-|-----------|---------|-----------------|
-| `MIN_GRID` | 0.5 | Grid resolution. 1.0=quarter notes, 0.5=eighth, 0.25=sixteenth. Controls how fine markers can snap. |
-| `BASE_MIN_STRENGTH` | 0.15 | Absolute floor for onset strength. Onsets below this are never considered. |
-| `TARGET_DENSITY` | 2.0 | When detected onsets/beat exceeds this, auto-raises strength threshold. Handles dense instruments (guitar strumming). |
-| `MIN_SECTION` | 1.0 | Minimum section size (beats) before stopping recursion. |
-| `HOP` | 128 | Onset detection hop (128 = 2.9ms precision). |
-| `SKIP_TRACKS` | {} | Track indices to skip entirely (ambient/synth). |
-
-### Auto-Tuning
-
-When onset density exceeds `TARGET_DENSITY`:
-- Compute the strength percentile that would yield ~`TARGET_DENSITY` onsets/beat
-- Use that as the effective `MIN_STRENGTH` (floored at `BASE_MIN_STRENGTH`)
-- Example: guitar at 5.3 onsets/beat → threshold raised from 0.15 to 0.36 → 1.9/beat
-
-### When to adjust knobs
-- **Too many markers**: raise `TARGET_DENSITY` threshold or `BASE_MIN_STRENGTH`
-- **Too few markers**: lower `BASE_MIN_STRENGTH` or `TARGET_DENSITY`
-- **Markers on wrong grid**: change `MIN_GRID` (e.g. 0.25 for swing/syncopation)
-- **Dense instrument over-warped**: lower `TARGET_DENSITY` (e.g. 1.5)
-- **Sparse instrument under-warped**: raise `TARGET_DENSITY` (e.g. 3.0)
-
-## Removing Added Markers
-
-```python
-for m in sorted(wm, key=lambda x: x['beat_time'], reverse=True):
-    if m['beat_time'] != 0.0 and m != wm[-1]:
-        try: remove_warp_marker(m['beat_time'])
-        except: pass  # shadow markers can't be deleted
+```
+PYTHONPATH=src python scripts/calibrate.py <clip_index>
 ```
 
-## Notes
+It reads those markers (Ableton coords), finds the librosa **amplitude peak**
+near each (the reliable matching feature — onset/energy scatter ~10ms, amp-peak
+locks to <1ms), and reports `Δ = librosa_peak − ableton_marker`. A good
+calibration has **spread < ~2ms** across markers. Paste the printed value into
+`DELTA` at the top of `scripts/fine_render.py`.
 
-- Ableton 12 uses `WarpMarker(sample_time, beat_time)` constructor (args swapped)
-- Remote Script handler at `~/Library/Preferences/Ableton/Live 12.3.6/User Remote Scripts/AbletonMCP/`
-- `set_clip_property` for numeric values (end_marker, loop_end) requires float cast — fixed in both server.py and handler
-- Clips with sample_time beyond audio file duration are skipped (Ableton coordinate extrapolation)
-- Shadow markers (Ableton anchors) can't be deleted — don't try
-- The `loop_end` property controls arrangement clip length, not `end_marker`
+### 2. Render dense-tick panels  (`scripts/fine_render.py`)
+
+```
+PYTHONPATH=src python scripts/fine_render.py $(seq 0 34)   # or specific indices
+```
+
+Per interior marker, writes a `±75ms` panel to `~/Desktop/autowarp_fine/clipN_fine.png`
+with a uniform 5ms numbered tick grid (0–30; **tick 15 = current marker / green
+line**), raw waveform (gray), rectified amplitude (dark), and low-freq energy
+(orange). Also writes `fine_tasks.json` mapping every tick to its exact sample.
+The `(s − DELTA)` index shift makes the image show Ableton's audio.
+
+### 3. Vision picks the attack tick
+
+For each panel, a vision agent picks the tick on the **sharp attack** (front edge
+where the burst jumps out of the quiet floor — also the loudest point of a drum
+hit). The image is in Ableton coords, so the picked tick lands exactly.
+
+- **One clip:** use the `Agent` tool, give it the image path + this instruction,
+  ask for `{"picks":[{"beat":B,"tick":T}], "reasoning":...}`.
+- **Many clips:** fan out with the `Workflow` tool — one agent per clip
+  (see "Workflow fan-out" below). 33 clips ≈ 1 min.
+
+Agent prompt (per clip), self-contained:
+
+> Read `~/Desktop/autowarp_fine/clip<CI>_fine.png`. It has N panels, left→right,
+> for beats `<BEATS>`. Each panel is a ±75ms zoom. GREEN center line = current
+> marker (0ms). Ticks 0..30 every 5ms; tick 15 = green; `ms = (tick−15)*5`.
+> Layers: light gray = raw waveform, dark = rectified amplitude, orange =
+> smoothed energy. For EACH panel pick the tick on the SHARP ATTACK — the front
+> edge where the main transient jumps out of the quiet floor — for the most
+> prominent burst nearest the green line. If it already sits on green, pick 15.
+> Return ONLY `{"ticks":[t1,...], "reasoning":"..."}` with exactly N ticks in
+> left→right order.
+
+Assemble results into `~/Desktop/autowarp_fine/picks.json`:
+`{"<clip_index>": [{"beat": B, "tick": T}, ...], ...}`
+
+### 4. Place  (`scripts/fine_place.py`)
+
+```
+PYTHONPATH=src python scripts/fine_place.py
+```
+
+Moves each marker to its picked tick's exact `sample_time` (remove + re-add).
+Tick 15 picks are left unchanged.
+
+### 5. Verify by re-rendering
+
+```
+PYTHONPATH=src python scripts/fine_render.py $(seq 0 34)
+```
+
+Re-render centers each panel on the **new** marker, so the **green line should
+now sit on the attack** for every panel. Spot-check the multi-marker clips.
+Clean backbeats land crisply; softer buildup transients are inherently fuzzier —
+flag those for the user's ear. The ultimate check is listening in Ableton.
+
+> Do NOT verify with a full-clip "red line on librosa waveform" plot — that plots
+> Ableton `sample_time` against the librosa array and is off by Δ. Use the
+> Δ-corrected fine panels.
+
+## Workflow fan-out (many clips)
+
+Build a list `[{ci, beats:[...]}, ...]` from `fine_tasks.json`, then run a
+`Workflow` with one `agent()` per clip under a single `parallel(...)`, each using
+the prompt above and a schema `{ticks:[int 0..30], reasoning:string}`. Map each
+agent's `ticks` back onto its `beats` (left→right) to build `picks.json`.
+
+**Gotcha:** the Workflow `args` value does not reliably arrive as a JS array —
+**embed the clip list as a literal in the script** (`const clips = [...]`) rather
+than reading `args`. Edit the persisted script file and re-invoke with
+`{scriptPath}` to iterate.
+
+## Parameters (knobs)
+
+| Param | Default | Meaning |
+|-------|---------|---------|
+| `DELTA` | 0.0427 | librosa↔Ableton MP3 decode offset (s). From `calibrate.py`. **0.0 for WAV.** Re-calibrate per file. |
+| `WIN` | 0.075 | Half-width (s) of each panel. Must exceed the rough marker's distance from the true transient. Widen if a transient falls outside. |
+| `STEP` | 0.005 | Tick spacing (s) = pick resolution (~±2.5ms). Smaller = denser menu. |
+| `TRACK` | 0 | Arrangement track index. |
+
+## Gotchas
+
+- Arrangement clip `start_time` is **read-only** — reposition clips with
+  `duplicate_clip_to_arrangement` + `delete_clip` (preprocessing step).
+- Anchor = the beat-0 marker; pick it via `min(wm, key=lambda m: abs(m['beat_time']))`,
+  not `wm[0]` (non-consolidated clips have a phantom negative-beat anchor).
+- Live 12 `WarpMarker(sample_time, beat_time)` constructor swaps the args.
+- Shadow/anchor markers can't be deleted — don't try.
+- Vision is excellent at **selection** (which transient is structural) and, with
+  Δ calibrated, at **position** (picking the exact attack tick). DSP alone is not
+  trusted for either on real, messy samples.
